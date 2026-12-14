@@ -4,7 +4,6 @@
 
 一个可直接部署的**文生图服务参考实现**：百炼 DashScope 异步出图、JWT 鉴权、MySQL 积分计费、预扣 / 结算 / 退款状态机、幂等重试与积分流水对账。
 
-[![CI](https://github.com/OWNER/imagefactory-api/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/imagefactory-api/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Tests](https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white)](#tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
