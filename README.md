@@ -132,7 +132,7 @@ charged ────────────────────────
 ### 4.2 安装
 
 ```bash
-git clone https://github.com/OWNER/imagefactory-api.git
+git clone https://github.com/kylin-feng/imagefactory-api.git
 cd imagefactory-api
 
 python -m venv .venv
