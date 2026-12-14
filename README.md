@@ -9,8 +9,6 @@
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Provider](https://img.shields.io/badge/provider-DashScope-FF6A00)](https://help.aliyun.com/zh/model-studio/)
 
-> 徽章中的 `OWNER` 请在首次发布时替换为 GitHub 组织或用户名。
-
 ---
 
 ## 目录
