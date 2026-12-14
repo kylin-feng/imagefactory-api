@@ -1,0 +1,18 @@
+{
+  "name": "imagefactory-api",
+  "script": "server.py",
+  "interpreter": "python3",
+  "cwd": ".",
+  "instances": 1,
+  "autorestart": true,
+  "max_memory_restart": "300M",
+  "env_file": ".env",
+  "env": {
+    "HOST": "127.0.0.1",
+    "PORT": "8878"
+  },
+  "log_date_format": "YYYY-MM-DD HH:mm:ss",
+  "error_file": "logs/error.log",
+  "out_file": "logs/out.log",
+  "merge_logs": true
+}

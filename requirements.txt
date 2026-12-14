@@ -1,0 +1,4 @@
+# MySQL 8 defaults to caching_sha2_password; the rsa extra installs cryptography
+# so PyMySQL can complete the full authentication handshake.
+pymysql[rsa]>=1.1,<2
+bcrypt>=4.1,<6
