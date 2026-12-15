@@ -1,5 +1,7 @@
+import logging
 import socket
 import threading
+import time
 from contextlib import contextmanager
 
 from imagefactory.server import ApiHTTPServer, ApiRequestHandler
@@ -78,12 +80,18 @@ def test_busy_server_returns_503_with_expected_headers(harness_factory):
     with running_server(harness) as port:
         idle = socket.create_connection(("127.0.0.1", port), timeout=5)
         try:
-            # Give the server time to accept the idle connection and take the
-            # only worker slot; the connection then blocks waiting for a request.
-            threading.Event().wait(0.2)
-            response = send_raw(
-                port, b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n"
-            )
+            # Send an incomplete request so the only worker blocks in readline.
+            # Retry briefly: the server may not have accepted the connection yet.
+            idle.sendall(b"GET /api/health HTTP/1.1\r\nHost: x\r\n")
+            deadline = time.monotonic() + 2
+            response = ""
+            while time.monotonic() < deadline:
+                response = send_raw(
+                    port, b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n"
+                )
+                if response.startswith("HTTP/1.1 503"):
+                    break
+                time.sleep(0.05)
             assert response.startswith("HTTP/1.1 503")
             assert '"code":"busy"' in response
             assert "X-Content-Type-Options: nosniff" in response
@@ -92,6 +100,34 @@ def test_busy_server_returns_503_with_expected_headers(harness_factory):
             assert "X-Request-Id:" in response
         finally:
             idle.close()
+
+
+def test_access_log_records_resolved_client_ip_and_peer(harness_factory, caplog):
+    harness = harness_factory(trust_proxy=True)
+    caplog.set_level(logging.INFO, logger="imagefactory")
+    with running_server(harness) as port:
+        response = send_raw(
+            port,
+            b"GET /api/health HTTP/1.1\r\nHost: x\r\n"
+            b"X-Forwarded-For: 1.2.3.4, 203.0.113.7\r\n\r\n",
+        )
+    assert response.startswith("HTTP/1.1 200")
+
+    deadline = time.monotonic() + 2
+    access = []
+    while time.monotonic() < deadline:
+        access = [
+            record.getMessage()
+            for record in caplog.records
+            if record.getMessage().startswith("access ")
+        ]
+        if access:
+            break
+        time.sleep(0.01)
+    assert access, "access log line was not emitted"
+    # ip is the trusted-proxy-resolved client, peer is the socket peer.
+    assert "ip=203.0.113.7" in access[-1]
+    assert "peer=127.0.0.1" in access[-1]
 
 
 def test_protocol_errors_are_json_and_do_not_kill_server(harness):

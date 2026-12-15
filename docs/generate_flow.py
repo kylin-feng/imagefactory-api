@@ -1,6 +1,8 @@
 """Render docs/flow.png (billing-aware request flow) with Pillow.
 
 Usage: python docs/generate_flow.py
+Pillow is a development-only dependency and ships in requirements-dev.txt:
+    pip install -r requirements-dev.txt
 Requires a CJK font; the default path is Windows Microsoft YaHei. Set
 IMAGE_FACTORY_FONT / IMAGE_FACTORY_FONT_BOLD to override.
 """

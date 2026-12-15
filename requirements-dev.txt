@@ -1,2 +1,5 @@
 -r requirements.txt
 pytest>=8,<10
+# Only needed to regenerate docs/flow.png with docs/generate_flow.py.
+# Pillow 12 requires Python 3.10+, so cap it for the Python 3.9 CI job.
+Pillow>=10,<12

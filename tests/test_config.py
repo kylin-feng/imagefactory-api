@@ -85,6 +85,23 @@ def test_invalid_retry_delay_is_reported():
     assert "DB_RETRY_DELAY must be a number" in str(exc.value)
 
 
+@pytest.mark.parametrize("raw", ["nan", "NaN", "inf", "-inf", "Infinity", "1e999"])
+def test_non_finite_retry_delay_is_rejected(raw):
+    # float() accepts these spellings; time.sleep() would raise ValueError for
+    # nan and overflow for inf, so the config loader must fail closed instead.
+    with pytest.raises(ConfigError) as exc:
+        load_config(dict(SECURE_ENV, DB_RETRY_DELAY=raw))
+    assert "DB_RETRY_DELAY must be a finite number" in str(exc.value)
+
+
+def test_retry_delay_range_is_enforced():
+    assert load_config(dict(SECURE_ENV, DB_RETRY_DELAY="0")).db_retry_delay == 0
+    assert load_config(dict(SECURE_ENV, DB_RETRY_DELAY="2.5")).db_retry_delay == 2.5
+    with pytest.raises(ConfigError) as exc:
+        load_config(dict(SECURE_ENV, DB_RETRY_DELAY="60.1"))
+    assert "DB_RETRY_DELAY must be between 0.0 and 60.0" in str(exc.value)
+
+
 def test_invalid_boolean_is_reported():
     with pytest.raises(ConfigError) as exc:
         load_config(dict(SECURE_ENV, PUBLIC_GALLERY="maybe"))

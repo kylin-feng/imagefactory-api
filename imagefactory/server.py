@@ -173,6 +173,7 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         started = time.monotonic()
         request_id = uuid.uuid4().hex
         peer = self.client_address[0] if self.client_address else "-"
+        client = client_ip(self.headers, peer, self.config.trust_proxy)
         status = 500
         byte_count = 0
         username = ""
@@ -193,9 +194,7 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                 target=self.path,
                 headers=self.headers,
                 body=body,
-                client_ip=client_ip(
-                    self.headers, peer, self.config.trust_proxy
-                ),
+                client_ip=client,
                 request_id=request_id,
             )
             dispatched = True
@@ -231,12 +230,13 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         self._write(response)
         duration_ms = (time.monotonic() - started) * 1000
         logger.info(
-            "access method=%s path=%s status=%s duration_ms=%.1f ip=%s user=%s "
-            "request_id=%s bytes=%s",
+            "access method=%s path=%s status=%s duration_ms=%.1f ip=%s peer=%s "
+            "user=%s request_id=%s bytes=%s",
             self.command,
             path[:200].replace("\n", " "),
             status,
             duration_ms,
+            client,
             peer,
             username or "-",
             request_id,

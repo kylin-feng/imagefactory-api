@@ -11,6 +11,7 @@ playgrounds and prints a loud warning; it must never be used in production.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import urllib.parse
@@ -199,7 +200,12 @@ def _get_int(
 
 
 def _get_float(
-    env: Mapping[str, str], name: str, default: float, problems, minimum: float
+    env: Mapping[str, str],
+    name: str,
+    default: float,
+    problems,
+    minimum: float,
+    maximum: float,
 ) -> float:
     raw = env.get(name)
     if raw is None or raw == "":
@@ -209,8 +215,15 @@ def _get_float(
     except ValueError:
         problems.append(f"{name} must be a number, got {raw!r}")
         return default
-    if value < minimum:
-        problems.append(f"{name} must be >= {minimum}, got {value}")
+    # float() accepts "nan", "inf" and "1e999"; none of them can be passed to
+    # time.sleep() or to a range comparison in a meaningful way.
+    if not math.isfinite(value):
+        problems.append(f"{name} must be a finite number, got {raw!r}")
+        return default
+    if not minimum <= value <= maximum:
+        problems.append(
+            f"{name} must be between {minimum} and {maximum}, got {value}"
+        )
         return default
     return value
 
@@ -376,7 +389,9 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         db_name=_get(e, "DB_NAME", "imagefactory"),
         db_connect_timeout=_get_int(e, "DB_CONNECT_TIMEOUT", 5, problems, 1, 60),
         db_connect_retries=_get_int(e, "DB_CONNECT_RETRIES", 1, problems, 1, 120),
-        db_retry_delay=_get_float(e, "DB_RETRY_DELAY", 1.0, problems, 0.0),
+        db_retry_delay=_get_float(
+            e, "DB_RETRY_DELAY", 1.0, problems, 0.0, 60.0
+        ),
         db_auto_migrate=_get_bool(e, "DB_AUTO_MIGRATE", True, problems),
         bailian_api_key=bailian_key,
         bailian_url=bailian_url,

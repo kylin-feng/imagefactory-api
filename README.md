@@ -184,7 +184,7 @@ python server.py
 # imagefactory-api 1.0.0 listening on http://127.0.0.1:8878 ...
 ```
 
-首次启动会自动执行 `schema.sql`（`CREATE TABLE IF NOT EXISTS`），随后校验所有表与列是否存在；缺表/缺列会明确报错退出，不会带病运行。
+首次启动会自动执行 `schema.sql`（`CREATE TABLE IF NOT EXISTS`），随后校验所有表、列与唯一索引是否存在；缺表/缺列/缺唯一键会明确报错退出，不会带病运行。
 
 ### 4.6 五分钟 curl 体验
 
@@ -251,7 +251,7 @@ curl -s -X POST "$BASE/api/save-gallery" \
 | `DB_PASSWORD` | 是 | 无 | 数据库密码 |
 | `DB_CONNECT_TIMEOUT` | 否 | `5` | 连接超时秒数 |
 | `DB_CONNECT_RETRIES` | 否 | `1` | 启动时连接重试次数（容器编排建议 30） |
-| `DB_RETRY_DELAY` | 否 | `1.0` | 重试间隔秒数 |
+| `DB_RETRY_DELAY` | 否 | `1.0` | 重试间隔秒数（0~60，必须为有限数值） |
 | `DB_AUTO_MIGRATE` | 否 | `1` | `1` 启动时执行 `schema.sql`；`0` 仅校验，不要求 DDL 权限 |
 
 ### 5.3 计费与限流
@@ -278,7 +278,7 @@ curl -s -X POST "$BASE/api/save-gallery" \
 | `BAILIAN_API_KEY` | 是 | 无 | DashScope API Key |
 | `IMAGE_MODEL` | 否 | `wanx2.1-t2i-turbo` | 模型名 |
 | `BAILIAN_URL` | 否 | 官方异步创建地址 | 仅私有化/代理场景覆盖 |
-| `BAILIAN_QUERY_URL` | 否 | 官方任务查询地址 | 以 `/` 结尾；必须 HTTPS |
+| `BAILIAN_QUERY_URL` | 否 | 官方任务查询地址 | 任务查询地址；结尾 `/` 可省略，启动时会自动补上；必须 HTTPS |
 | `BAILIAN_ALLOWED_HOSTS` | 否 | `dashscope.aliyuncs.com` | 允许的 provider 主机，逗号分隔；私有代理需显式配置；不跟随任何重定向 |
 | `IMAGE_ARCHIVE_DIR` | 否 | 空 | 结果图转存目录；启用后服务端下载并返回自有 URL |
 | `PUBLIC_BASE_URL` | 条件 | 空 | 启用转存时必填，用于拼接 `/images/<sha>.<ext>` |
@@ -562,6 +562,8 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
+`docs/generate_flow.py` 用 Pillow 重绘 `docs/flow.png`；Pillow 已列入 `requirements-dev.txt`，只在更新文档图片时需要。
+
 测试布局：
 
 | 文件 | 覆盖内容 |
@@ -569,18 +571,20 @@ python -m pytest
 | `tests/test_security.py` | JWT 签发/过期/篡改/`alg=none`、bcrypt 72 字节边界、用户名规则、常量时间比较 |
 | `tests/test_config.py` | fail-closed 必填项、范围校验、CORS 白名单、`.env` 解析 |
 | `tests/test_ratelimit.py` | 窗口、释放配额、并发上限、过期清理 |
+| `tests/test_http.py` | 请求目标解析、`Content-Length`/请求体读取、JSON 内容类型、`X-Forwarded-For` 解析 |
 | `tests/test_validation.py` | prompt/size/template、分页、激活码、图片 URL 白名单 |
 | `tests/test_billing.py` | 注册赠送、预扣、余额不足、幂等并发、成功结算、失败/超时退款、兑换并发双花 |
 | `tests/test_api.py` | 路由鉴权、归属校验、限流顺序、错误码、CORS、管理接口、画廊、图片转存 |
 | `tests/test_provider.py` | DashScope 请求构造、URL 转义、失败映射、响应大小限制 |
 | `tests/test_archive.py` | 内容寻址存储、格式识别、SSRF 白名单、路径穿越 |
+| `tests/test_migration.py` | 旧库迁移脚本：不使用 `AFTER`、按 `REQUIRED_SCHEMA` 补列、唯一键条件创建、旧库 fixture 覆盖 |
 | `tests/test_store_pure.py` | `schema.sql` 与运行时列/唯一索引清单一致性、SQL 拆分、UTC 归一化 |
 | `tests/test_schema_check.py` | fake `information_schema` 验证大小写无关的列/索引检查与缺列报错 |
 | `tests/test_http_server.py` | 真实 loopback HTTP 适配层：400/413/503 busy、公共响应头、keep-alive 关闭 |
 | `tests/test_server.py` | 依赖装配、启动重试、sweeper 停止 |
 | `tests/test_mysql_integration.py` | 仅在 `IMGF_TEST_MYSQL=1` 时运行：MySQL 8 建表/校验、并发兑换只成功一次 |
 
-CI 见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：离线矩阵在 Ubuntu 上对 Python 3.9~3.12 安装依赖、`compileall`、执行 `pytest`；另有 MySQL 8 service job，用 `pymysql[rsa]`（含 `cryptography`）验证真实 `caching_sha2_password` 认证、schema 自检和并发兑换。
+CI 见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：离线矩阵在 Ubuntu 上对 Python 3.9~3.12 安装依赖、`compileall`、执行 `pytest`（包含 `tests/test_migration.py` 的旧库 fixture 检查）；另有 MySQL 8 service job，用 `pymysql[rsa]`（含 `cryptography`）验证真实 `caching_sha2_password` 认证、schema 自检和并发兑换。
 
 <a id="deploy"></a>
 ## 11. 部署
@@ -671,7 +675,7 @@ server {
 - **错误信息**：客户端只看到稳定错误码；provider 原始响应、SQL 异常、堆栈只写服务端日志。
 - **CORS**：白名单来源；管理接口不返回 CORS 头；生产禁止 `ALLOWED_ORIGINS=*`。
 - **数据库**：使用最小权限账号，禁止 `root`；生产建议 `DB_AUTO_MIGRATE=0`。
-- **日志**：访问日志包含 request_id、方法、路径、状态、耗时、IP、用户；不记录密码、token、secret。
+- **日志**：访问日志包含 request_id、方法、路径、状态、耗时、IP、用户；IP 为 `TRUST_PROXY=1` 时解析后的客户端地址（`X-Forwarded-For` 最后一跳），同时记录代理 `peer`；不记录密码、token、secret。
 
 已知限制（按参考实现定位，部署前请评估）：
 
@@ -702,7 +706,7 @@ imagefactory-api/
 │   ├── validation.py          # 纯输入校验
 │   └── http.py                # 请求解析与响应构造
 ├── schema.sql                 # 全新库全量 DDL（唯一事实来源）
-├── migrations/                # 旧库升级用显式 ALTER 脚本
+├── migrations/                # 旧库升级用可重入条件 DDL 脚本
 ├── tests/                     # pytest；默认全离线，MySQL 集成用例按环境变量跳过
 ├── docs/                      # hero.png / flow.png 与流程图脚本
 ├── .env.example
@@ -721,12 +725,19 @@ imagefactory-api/
 旧版 `server.py` 直接依赖外部 `kylin_auth` 表、token 格式不同、`/api/save-gallery` 信任客户端 URL。升级时请注意：
 
 1. **全新库**：执行 [`schema.sql`](schema.sql)。
-2. **已有旧库**：先备份，再执行 [`migrations/001_legacy_upgrade.sql`](migrations/001_legacy_upgrade.sql)。该脚本显式 `ALTER` 旧表（`users.token_version`、`credits_log.task_id`、`imgf_gallery.task_id`、唯一索引、`imgf_tasks` 建表等）；MySQL 8 不支持 `ADD COLUMN IF NOT EXISTS`，如果某条语句提示“Duplicate column/key”，说明该部分已迁移，可跳过。若旧 `users.code` 有重复/NULL，需先清洗再建唯一索引。
-3. 迁移完成后设置 `DB_AUTO_MIGRATE=0` 启动，服务会只读校验 schema（含唯一索引）并在缺失时明确报错。
-4. 旧 token 不兼容新校验（新增 `exp` / `tv`），发布后所有用户需要重新登录。
-5. `/api/generate` 返回的 `task_id` 现在是服务端 32 位 hex，不再是 DashScope 原始任务号；客户端只需原样轮询。
-6. `/api/save-gallery` 改为必须传 `task_id`，由服务端读取图片 URL；不再接受任意 `image_url`。
-7. 旧画廊中指向 DashScope 签名 URL 的图片可能已过期；如需长期保存，请配置 `IMAGE_ARCHIVE_DIR`。
+2. **已有旧库**：先备份，再执行 [`migrations/001_legacy_upgrade.sql`](migrations/001_legacy_upgrade.sql)。脚本可重复执行：通过 `information_schema` 判断列与唯一键是否已存在，缺失的 `credits` / `product` / `template` / `task_id` 等列由脚本按安全默认值补上；不使用 `AFTER`，因此不会因相邻列缺失而中断。主键、`users.username`、`users.password_hash` 等无法凭空生成的标识列若缺失，脚本会给出明确的列名并中止，需先从备份恢复或手工补列后重跑；唯一键建立前会先统计重复值，报错信息包含表与列，清洗后重跑即可。
+3. **手工迁移步骤**（脚本使用临时存储过程做条件 DDL，MySQL 8.0+）：
+   ```bash
+   mysql -u root -p imagefactory < migrations/001_legacy_upgrade.sql
+   # 若报 duplicate 错误：按错误信息清理重复行后，重新执行整份脚本
+   # 若报 missing required column：从备份恢复该列或手工补列后，重新执行整份脚本
+   ```
+   脚本结束会删除临时存储过程；执行账号需要 `CREATE ROUTINE`、`ALTER`、`CREATE` 权限。
+4. 迁移完成后设置 `DB_AUTO_MIGRATE=0` 启动，服务会只读校验 schema（含唯一索引）并在缺失时明确报错。
+5. 旧 token 不兼容新校验（新增 `exp` / `tv`），发布后所有用户需要重新登录。
+6. `/api/generate` 返回的 `task_id` 现在是服务端 32 位 hex，不再是 DashScope 原始任务号；客户端只需原样轮询。
+7. `/api/save-gallery` 改为必须传 `task_id`，由服务端读取图片 URL；不再接受任意 `image_url`。
+8. 旧画廊中指向 DashScope 签名 URL 的图片可能已过期；如需长期保存，请配置 `IMAGE_ARCHIVE_DIR`。
 
 <a id="license"></a>
 ## 15. License

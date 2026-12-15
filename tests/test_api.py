@@ -1,6 +1,7 @@
 
 import threading
 
+from imagefactory.api import _KeyedLockPool
 from imagefactory.archive import ImageArchiver
 from imagefactory.errors import ProviderError
 from imagefactory.http import Request
@@ -36,6 +37,15 @@ def test_health_ok_and_degraded(harness):
     degraded = harness.get("/api/health")
     assert degraded.status == 503
     assert harness.json(degraded)["code"] == "db_unavailable"
+
+
+def test_malformed_target_is_a_400_not_a_500(harness):
+    # urlsplit() raises ValueError for an unterminated IPv6 literal; that is a
+    # malformed client target, so the router must answer 400 invalid_request.
+    response = harness.get("http://[::1/api/health")
+    assert response.status == 400
+    assert harness.json(response)["code"] == "invalid_request"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_register_login_me_flow(harness):
@@ -291,6 +301,92 @@ def test_generate_idempotency_key(harness_factory):
     )
     assert invalid.status == 400
     assert harness.json(invalid)["code"] == "invalid_idempotency_key"
+
+
+def test_keyed_lock_pool_falls_back_at_capacity_and_cleans_up():
+    pool = _KeyedLockPool(max_entries=1)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with pool.hold("alice"):
+            entered.set()
+            assert release.wait(5)
+
+    holder_thread = threading.Thread(target=holder)
+    holder_thread.start()
+    assert entered.wait(5)
+    try:
+        done = threading.Event()
+
+        def other():
+            with pool.hold("bob"):
+                done.set()
+
+        other_thread = threading.Thread(target=other)
+        other_thread.start()
+        assert done.wait(2), "capacity fallback must not block other keys"
+        other_thread.join(2)
+    finally:
+        release.set()
+        holder_thread.join(5)
+    assert pool._entries == {}
+
+
+def test_idempotency_locks_are_per_user(harness_factory):
+    # Two different users reusing the same Idempotency-Key must not queue
+    # behind one global lock.
+    harness = harness_factory()
+    alice_token = add_user(harness, "alice", credits=10)
+    bob_token = add_user(harness, "bob", credits=10)
+    entered = threading.Event()
+    release = threading.Event()
+    original = harness.services.credits.find_idempotent_task
+
+    def blocking_find(username, key):
+        if username == "alice":
+            entered.set()
+            assert release.wait(5)
+        return original(username, key)
+
+    harness.services.credits.find_idempotent_task = blocking_find
+
+    alice_result = []
+    alice_thread = threading.Thread(
+        target=lambda: alice_result.append(
+            harness.post(
+                "/api/generate",
+                {"prompt": "cat"},
+                token=alice_token,
+                headers={"Idempotency-Key": "shared-key"},
+            )
+        )
+    )
+    alice_thread.start()
+    assert entered.wait(5)
+
+    bob_result = []
+    bob_thread = threading.Thread(
+        target=lambda: bob_result.append(
+            harness.post(
+                "/api/generate",
+                {"prompt": "dog"},
+                token=bob_token,
+                headers={"Idempotency-Key": "shared-key"},
+            )
+        )
+    )
+    bob_thread.start()
+    bob_thread.join(timeout=2)
+    finished_without_alice = not bob_thread.is_alive()
+    release.set()
+    alice_thread.join(timeout=5)
+
+    assert finished_without_alice, "another user blocked on the same key"
+    assert alice_result[0].status == 200
+    assert bob_result[0].status == 200
+    # Reference-counted cleanup: nothing is kept after both requests finish.
+    assert harness.api._keyed_generate_locks._entries == {}
 
 
 def test_concurrent_same_idempotency_key_returns_one_task(harness_factory):

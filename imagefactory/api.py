@@ -65,6 +65,49 @@ from .validation import (
 logger = logging.getLogger(__name__)
 
 LOGIN_IP_LIMIT = 20
+IDEMPOTENCY_LOCK_LIMIT = 1024
+
+
+class _KeyedLockPool:
+    """Bounded registry of per-key locks with reference-counted cleanup.
+
+    Only requests that are currently holding or waiting for a key keep an
+    entry, so the map cannot grow with the number of distinct idempotency
+    keys.  At capacity the caller falls back to one shared lock: correctness
+    is unchanged and the fallback only appears under pathological concurrency.
+    """
+
+    def __init__(self, max_entries: int = IDEMPOTENCY_LOCK_LIMIT) -> None:
+        self._max_entries = max_entries
+        self._state = threading.Lock()
+        self._entries = {}
+        self._overflow = threading.Lock()
+
+    @contextmanager
+    def hold(self, key):
+        lock = None
+        with self._state:
+            entry = self._entries.get(key)
+            if entry is not None:
+                entry[1] += 1
+                lock = entry[0]
+            elif len(self._entries) < self._max_entries:
+                lock = threading.Lock()
+                self._entries[key] = [lock, 1]
+        if lock is None:
+            with self._overflow:
+                yield
+            return
+        try:
+            with lock:
+                yield
+        finally:
+            with self._state:
+                entry = self._entries.get(key)
+                if entry is not None and entry[0] is lock:
+                    entry[1] -= 1
+                    if entry[1] == 0:
+                        del self._entries[key]
 
 
 @dataclass
@@ -85,44 +128,57 @@ class Api:
         self.s = services
         self._clock = clock
         # Serialises the check-then-charge window for requests carrying the
-        # same Idempotency-Key inside this process.  The database unique key is
-        # the cross-process backstop.
-        self._keyed_generate_lock = threading.Lock()
+        # same Idempotency-Key for the same user inside this process.  Locks
+        # are per (username, key) so unrelated users never wait on each other;
+        # the database unique key is the cross-process backstop.
+        self._keyed_generate_locks = _KeyedLockPool()
 
     @contextmanager
-    def _keyed_generate_guard(self, idempotency_key: str):
+    def _keyed_generate_guard(self, username: str, idempotency_key: str):
         if not idempotency_key:
             yield
             return
-        with self._keyed_generate_lock:
+        with self._keyed_generate_locks.hold((username, idempotency_key)):
             yield
 
     # ── entry point ──────────────────────────────────────────────────────────
     def handle(self, request: Request) -> Response:
-        path, query = split_target(request.target)
+        path = "/"
         try:
-            response = self._dispatch(request, path, query)
-        except AppError as exc:
-            if exc.status >= 500:
-                logger.error(
-                    "request failed request_id=%s path=%s code=%s error=%s",
-                    request.request_id,
-                    path,
-                    exc.code,
-                    exc,
+            path, query = split_target(request.target)
+        except ValueError:
+            # urlsplit() rejects malformed IPv6 literals with ValueError;
+            # that is a client error, not a 500.
+            logger.info(
+                "invalid request target request_id=%s", request.request_id
+            )
+            response = json_response(
+                400, {"error": "请求路径不合法", "code": "invalid_request"}
+            )
+        else:
+            try:
+                response = self._dispatch(request, path, query)
+            except AppError as exc:
+                if exc.status >= 500:
+                    logger.error(
+                        "request failed request_id=%s path=%s code=%s error=%s",
+                        request.request_id,
+                        path,
+                        exc.code,
+                        exc,
+                    )
+                response = json_response(
+                    exc.status,
+                    {"error": exc.message, "code": exc.code},
+                    headers=exc.headers,
                 )
-            response = json_response(
-                exc.status,
-                {"error": exc.message, "code": exc.code},
-                headers=exc.headers,
-            )
-        except Exception:
-            logger.exception(
-                "unhandled error request_id=%s path=%s", request.request_id, path
-            )
-            response = json_response(
-                500, {"error": "服务内部错误", "code": "internal"}
-            )
+            except Exception:
+                logger.exception(
+                    "unhandled error request_id=%s path=%s", request.request_id, path
+                )
+                response = json_response(
+                    500, {"error": "服务内部错误", "code": "internal"}
+                )
 
         response.headers.setdefault("X-Request-Id", request.request_id or uuid.uuid4().hex)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -512,7 +568,7 @@ class Api:
         idempotency_key = validate_idempotency_key(
             header(request.headers, "Idempotency-Key")
         )
-        with self._keyed_generate_guard(idempotency_key):
+        with self._keyed_generate_guard(user.username, idempotency_key):
             if idempotency_key:
                 existing = self.s.credits.find_idempotent_task(
                     user.username, idempotency_key
